@@ -6,20 +6,63 @@ import sys
 from pathlib import Path
 
 
-def load_questions(json_path: Path) -> list[dict]:
-    """Wczytuje pytania z pliku JSON i pomija wpisy bez treści."""
-    if not json_path.exists():
-        print(f"Błąd: Nie znaleziono pliku '{json_path}'.")
+def select_json_file() -> Path:
+    """Wybiera plik JSON z argumentu CLI lub wyszukuje pliki .json w bieżącym katalogu."""
+    if len(sys.argv) > 1:
+        cli_path = Path(sys.argv[1])
+        if not cli_path.exists() or cli_path.suffix.lower() != ".json":
+            print(f"Błąd: '{cli_path}' nie istnieje lub nie jest plikiem .json.")
+            sys.exit(1)
+        return cli_path
+
+    json_files = sorted(
+        f for f in Path(".").glob("*.json")
+        if f.is_file() and not f.name.startswith(".")
+    )
+
+    if not json_files:
+        print("Błąd: Nie znaleziono żadnego pliku .json w bieżącym katalogu.")
         sys.exit(1)
 
-    with json_path.open("r", encoding="utf-8") as file:
-        data = json.load(file)
+    if len(json_files) == 1:
+        return json_files[0]
 
-    raw_questions = data.get("questions", [])
+    print("Znaleziono kilka plików JSON w bieżącym katalogu:")
+    for idx, file_path in enumerate(json_files, start=1):
+        print(f"  [{idx}] {file_path.name}")
+
+    while True:
+        choice = input(f"\nWybierz numer pliku z bazą pytań (1-{len(json_files)}): ").strip()
+        if choice.isdigit():
+            idx = int(choice)
+            if 1 <= idx <= len(json_files):
+                return json_files[idx - 1]
+        print(f"Nieprawidłowy wybór. Wpisz liczbę od 1 do {len(json_files)}.")
+
+
+def load_questions(json_path: Path) -> list[dict]:
+    """Wczytuje pytania z pliku JSON i pomija wpisy bez treści."""
+    try:
+        with json_path.open("r", encoding="utf-8") as file:
+            data = json.load(file)
+    except json.JSONDecodeError as exc:
+        print(f"Błąd: Plik '{json_path.name}' nie jest poprawnym plikiem JSON ({exc}).")
+        sys.exit(1)
+
+    if not isinstance(data, dict) or "questions" not in data or not isinstance(data["questions"], list):
+        print(f"Błąd: Plik '{json_path.name}' nie zawiera poprawnej bazy pytań (brak listy 'questions').")
+        sys.exit(1)
+
+    raw_questions = data["questions"]
     valid_questions = [
         q for q in raw_questions
-        if q.get("question") and q.get("options") and q.get("correct_answers")
+        if isinstance(q, dict) and q.get("question") and q.get("options") and q.get("correct_answers")
     ]
+
+    if not valid_questions:
+        print(f"Błąd: W pliku '{json_path.name}' nie znaleziono żadnych poprawnych pytań.")
+        sys.exit(1)
+
     return valid_questions
 
 
@@ -49,7 +92,7 @@ def format_explanation(question_data: dict) -> str:
     return f"Prawidłowa odpowiedź według klucza egzaminacyjnego: {' | '.join(pairs)}"
 
 
-def run_quiz(questions: list[dict], shuffle: bool = True, limit: int | None = None) -> None:
+def run_quiz(questions: list[dict], exam_title: str, shuffle: bool = True, limit: int | None = None) -> None:
     """Uruchamia standardowy interaktywny test wiedzy w konsoli."""
     pool = questions.copy()
     if shuffle:
@@ -61,7 +104,7 @@ def run_quiz(questions: list[dict], shuffle: bool = True, limit: int | None = No
     score = 0
 
     print("=" * 72)
-    print(f"TEST WIEDZY AWS CLF-C02 | Liczba pytań: {total}")
+    print(f"TEST WIEDZY ({exam_title}) | Liczba pytań: {total}")
     print("Wskazówka: Dla pytań wielokrotnego wyboru wpisz litery po przecinku (np. B, E).")
     print("Wpisz 'Q' lub 'EXIT', aby zakończyć test wcześniej.")
     print("=" * 72)
@@ -109,19 +152,23 @@ def run_quiz(questions: list[dict], shuffle: bool = True, limit: int | None = No
     print("=" * 72)
 
 
-def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold: float = 70.0) -> None:
-    """Symulacja egzaminu AWS: 50 pytań, powrót do poprzednich, blokada zakończenia bez kompletu."""
+def run_aws_exam(
+    questions: list[dict],
+    exam_title: str,
+    num_questions: int = 50,
+    pass_threshold: float = 70.0,
+) -> None:
+    """Symulacja egzaminu typu AWS: 50 pytań, powrót do poprzednich, blokada zakończenia bez kompletu."""
     pool = questions.copy()
     random.shuffle(pool)
     pool = pool[:min(num_questions, len(pool))]
     total = len(pool)
 
-    # Przechowuje odpowiedzi użytkownika dla każdego indeksu pytania (0..total-1)
     user_responses: dict[int, list[str]] = {}
     current_idx = 0
 
     print("=" * 72)
-    print(f"EGZAMIN PRÓBNY AWS CLF-C02 | Pytań: {total} | Próg zdawalności: {pass_threshold:.0f}%")
+    print(f"EGZAMIN PRÓBNY ({exam_title}) | Pytań: {total} | Próg zdawalności: {pass_threshold:.0f}%")
     print("Nawigacja:")
     print("  [litery]   - zapisz/zmień odpowiedź (np. A lub B, E) i przejdź dalej")
     print("  [P]        - poprzednie pytanie")
@@ -156,7 +203,6 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
         raw = input(prompt).strip()
         upper_raw = raw.upper()
 
-        # Przerwanie egzaminu
         if upper_raw in {"EXIT", "QUIT"}:
             confirm = input("Czy na pewno chcesz przerwać egzamin bez zapisywania wyniku? (T/N): ").strip().upper()
             if confirm == "T":
@@ -164,7 +210,6 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
                 return
             continue
 
-        # Poprzednie pytanie
         if upper_raw == "P":
             if current_idx > 0:
                 current_idx -= 1
@@ -172,7 +217,6 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
                 print("⚠️ Jesteś już przy pierwszym pytaniu.")
             continue
 
-        # Następne pytanie
         if upper_raw == "N":
             if current_idx < total - 1:
                 current_idx += 1
@@ -180,7 +224,6 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
                 print("⚠️ Jesteś przy ostatnim pytaniu. Wpisz 'FINISH' (jeśli masz komplet) lub 'P' / 'G <nr>'.")
             continue
 
-        # Skok do konkretnego numeru pytania
         if upper_raw.startswith("G "):
             target_str = upper_raw[2:].strip()
             if target_str.isdigit():
@@ -193,7 +236,6 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
                 print("⚠️ Nieprawidłowy format. Użyj np. 'G 15'.")
             continue
 
-        # Próba zakończenia egzaminu
         if upper_raw == "FINISH":
             if len(user_responses) < total:
                 missing = [str(i + 1) for i in range(total) if i not in user_responses]
@@ -203,7 +245,6 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
                 continue
             break
 
-        # Zapisanie odpowiedzi
         parsed = normalize_user_answer(raw)
         if parsed and set(parsed).issubset(valid_keys):
             user_responses[current_idx] = parsed
@@ -217,7 +258,6 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
         else:
             print(f"⚠️ Nieprawidłowy wybór lub komenda. Dostępne opcje odpowiedzi: {', '.join(sorted(valid_keys))}.")
 
-    # Podsumowanie i ocena egzaminu
     score = 0
     wrong_questions: list[tuple[int, dict, list[str], list[str]]] = []
 
@@ -234,7 +274,7 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
     status_banner = "🎉 ZALICZONY (PASS)" if passed else "❌ NIEZALICZONY (FAIL)"
 
     print("\n" + "=" * 72)
-    print("WYNIK EGZAMINU PRÓBNEGO AWS CLF-C02")
+    print(f"WYNIK EGZAMINU PRÓBNEGO ({exam_title})")
     print(f"Status: {status_banner}")
     print(f"Wynik:  {score}/{total} ({percentage:.1f}%) | Wymagane minimum: {pass_threshold:.0f}%")
     print("=" * 72)
@@ -256,10 +296,11 @@ def run_aws_exam(questions: list[dict], num_questions: int = 50, pass_threshold:
 
 
 def main() -> None:
-    json_file = Path("clf-c02-pytania.json")
+    json_file = select_json_file()
     questions = load_questions(json_file)
+    exam_title = json_file.stem.upper()
 
-    print(f"Załadowano {len(questions)} pytań z pliku '{json_file}'.")
+    print(f"\nZaładowano {len(questions)} pytań z pliku '{json_file.name}'.")
     print("Wybierz tryb:")
     print("  [1] Wszystkie pytania losowo")
     print("  [2] Kolejno")
@@ -269,13 +310,13 @@ def main() -> None:
 
     match mode:
         case "2":
-            run_quiz(questions, shuffle=False)
+            run_quiz(questions, exam_title=exam_title, shuffle=False)
         case "3":
-            run_quiz(questions, shuffle=True, limit=10)
+            run_quiz(questions, exam_title=exam_title, shuffle=True, limit=10)
         case "4":
-            run_aws_exam(questions, num_questions=50, pass_threshold=70.0)
+            run_aws_exam(questions, exam_title=exam_title, num_questions=50, pass_threshold=70.0)
         case _:
-            run_quiz(questions, shuffle=True)
+            run_quiz(questions, exam_title=exam_title, shuffle=True)
 
 
 if __name__ == "__main__":
